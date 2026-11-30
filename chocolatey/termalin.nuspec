@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Template: the version is filled in by .github/workflows/chocolatey.yml. -->
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>termalin</id>
+    <version>__VERSION__</version>
+    <packageSourceUrl>https://github.com/termalinapp/termalin/tree/main/chocolatey</packageSourceUrl>
+    <owners>termalin</owners>
+    <title>Termalin</title>
+    <authors>Termalin</authors>
+    <projectUrl>https://termal.in</projectUrl>
+    <iconUrl>https://termal.in/icon-192.png</iconUrl>
+    <copyright>2026 Termalin</copyright>
+    <licenseUrl>https://termal.in/terms/</licenseUrl>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <docsUrl>https://termal.in/docs/</docsUrl>
+    <bugTrackerUrl>https://github.com/termalinapp/termalin/issues</bugTrackerUrl>
+    <tags>termalin ssh ssh-client sftp terminal rdp vnc mcp freeware</tags>
+    <summary>SSH and SFTP client with RDP and VNC remote desktops, a database client and end-to-end encrypted sync.</summary>
+    <description>Termalin is a cross-platform SSH and terminal client for developers and system administrators. It combines a tabbed terminal, SFTP, FTP and S3 file browsers, a database client for 13 engines, SSH key management, saved port-forward tunnels and end-to-end encrypted cloud sync.
+
+A built-in MCP server, local and hosted, lets AI agents such as Claude Code, Cursor and ChatGPT run commands, transfer files and query databases on the same hosts without ever holding a private key, with every action scoped, policy-bound and recorded.
+
+Desktop apps run on Windows, macOS and Linux, native apps on iPhone, iPad and Apple Watch, and a full web cabinet at termal.in/account.
+
+## Notes
+
+- The app is free to use; paid plans cover the cloud features. See [pricing](https://termal.in/pricing/).
+- It installs for the current user, into `%LOCALAPPDATA%\Termalin`. 64-bit Windows 10 or later.
+- Saved hosts, keys and snippets are kept encrypted under `%LOCALAPPDATA%\Termalin` and stay in place across upgrades and uninstall.
+- The app has a built-in updater; `choco upgrade termalin` works as well.
+- This package is published by the developer of Termalin and holds no binaries: the install script downloads the installer of this version from the [official releases](https://github.com/termalinapp/termalin/releases) and checks its SHA-256.
+    </description>
+    <releaseNotes>https://termal.in/changelog/</releaseNotes>
+  </metadata>
+  <files>
+    <file src="tools\**" target="tools" />
+  </files>
+</package>

@@ -1,0 +1,149 @@
+# The Chocolatey package of the Termalin desktop app:
+# https://community.chocolatey.org/packages/termalin
+#
+# The package holds no binaries: its install script downloads the Windows
+# installer of one release from this repository's releases and checks its
+# SHA-256. This workflow takes the latest release, builds the package from
+# chocolatey/, installs and uninstalls it on the runner as a check, and pushes
+# it with the CHOCO_API_KEY secret. Runs daily, on demand and when a release
+# is published; a version Chocolatey already has is skipped. On a pull request
+# that touches the package it only builds and test-installs; nothing is pushed.
+
+name: Chocolatey package
+
+on:
+  schedule:
+    - cron: "43 7 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to package, without the v (default: the latest release)"
+        required: false
+      push:
+        description: "Push to Chocolatey after the check"
+        type: boolean
+        default: true
+  release:
+    types: [published]
+  pull_request:
+    paths:
+      - "chocolatey/**"
+      - ".github/workflows/chocolatey.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chocolatey
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version to package
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WANTED: ${{ inputs.version }}
+        run: |
+          $v = $env:WANTED
+          if (-not $v) { $v = gh release view -R $env:GITHUB_REPOSITORY --json tagName --jq .tagName }
+          $v = "$v".Trim().TrimStart("v")
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { Write-Host "::error::'$v' is not a version"; exit 1 }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "Termalin $v"
+
+      - name: Already on Chocolatey?
+        id: have
+        run: |
+          $v = "${{ steps.v.outputs.version }}"
+          # The feed and the package page both know a version that is still in
+          # review; pushing it again would restart that review, so either one
+          # answering is enough to skip.
+          $have = "false"
+          foreach ($u in "https://community.chocolatey.org/api/v2/Packages(Id='termalin',Version='$v')",
+                         "https://community.chocolatey.org/packages/termalin/$v") {
+            try {
+              $r = Invoke-WebRequest -UseBasicParsing -Uri $u
+              if ($r.StatusCode -eq 200) { $have = "true" }
+            } catch {
+              Write-Host "$u : $($_.Exception.Message)"
+            }
+          }
+          "have=$have" >> $env:GITHUB_OUTPUT
+          Write-Host "termalin $v on Chocolatey: $have"
+
+      - name: Build the package
+        if: github.event_name == 'pull_request' || steps.have.outputs.have != 'true'
+        run: |
+          $v = "${{ steps.v.outputs.version }}"
+          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$v/Termalin-Setup-$v.exe"
+          Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile setup.exe
+          $sha = (Get-FileHash setup.exe -Algorithm SHA256).Hash.ToLower()
+          Write-Host "$url"
+          Write-Host "sha256 $sha"
+
+          # The app's own updater is told a SHA-256 for the current version;
+          # when this is that version, the two must agree.
+          $latest = (Invoke-RestMethod "https://termal.in/api/v1/updates/latest?platform=windows").data
+          if ($latest.version -eq $v) {
+            if ($latest.sha256 -ne $sha) { Write-Host "::error::the release file is $sha but the updater expects $($latest.sha256)"; exit 1 }
+            Write-Host "matches the updater's checksum"
+          } else {
+            Write-Host "the updater is on $($latest.version); nothing to compare $v with"
+          }
+
+          New-Item -ItemType Directory build, out | Out-Null
+          Copy-Item chocolatey\termalin.nuspec build
+          Copy-Item chocolatey\tools build -Recurse
+          $nuspec = "build\termalin.nuspec"
+          (Get-Content $nuspec -Raw).Replace("__VERSION__", $v) | Set-Content $nuspec -Encoding utf8
+          $install = "build\tools\chocolateyinstall.ps1"
+          (Get-Content $install -Raw).Replace("__URL__", $url).Replace("__SHA256__", $sha) | Set-Content $install -Encoding utf8
+          if (Select-String -Path build\termalin.nuspec, build\tools\*.ps1 -Pattern "__[A-Z0-9]+__" -Quiet) { Write-Host "::error::a placeholder was left unfilled"; exit 1 }
+
+          choco pack $nuspec --outputdirectory out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install and uninstall it here as a check
+        if: github.event_name == 'pull_request' || steps.have.outputs.have != 'true'
+        run: |
+          $v = "${{ steps.v.outputs.version }}"
+          $exe = Join-Path $env:LOCALAPPDATA "Termalin\termalin.exe"
+
+          choco install termalin --version $v --source "$PWD\out" -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path $exe)) { Write-Host "::error::$exe is missing after the install"; exit 1 }
+          $got = (Get-Item $exe).VersionInfo.ProductVersion
+          Write-Host "installed $exe, version $got"
+          if (Get-Process termalin -ErrorAction SilentlyContinue) { Write-Host "::error::the silent install started the app"; exit 1 }
+
+          choco uninstall termalin -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          for ($i = 0; $i -lt 10 -and (Test-Path $exe); $i++) { Start-Sleep -Seconds 1 }
+          if (Test-Path $exe) { Write-Host "::error::$exe is still there after the uninstall"; exit 1 }
+          Write-Host "uninstalled cleanly"
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request' || steps.have.outputs.have != 'true'
+        with:
+          name: termalin-chocolatey-${{ steps.v.outputs.version }}
+          path: out/*.nupkg
+          retention-days: 14
+
+      - name: Push to Chocolatey
+        if: github.event_name != 'pull_request' && steps.have.outputs.have != 'true' && inputs.push != false
+        env:
+          CHOCO_API_KEY: ${{ secrets.CHOCO_API_KEY }}
+        run: |
+          $v = "${{ steps.v.outputs.version }}"
+          if (-not $env:CHOCO_API_KEY) { Write-Host "CHOCO_API_KEY is not set - the package was built and checked only"; exit 0 }
+          choco push "out\termalin.$v.nupkg" --source https://push.chocolatey.org/ --api-key $env:CHOCO_API_KEY
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "pushed termalin $v; it now waits for Chocolatey's review"
