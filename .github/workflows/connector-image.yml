@@ -8,6 +8,11 @@
 # Nothing else is downloaded into the image. Runs daily, on demand, and when a
 # Connector release asks for it (repository_dispatch "connector-release");
 # a version that already has an image is skipped unless forced.
+#
+# With the DOCKERHUB_USERNAME and DOCKERHUB_TOKEN secrets set, the same image
+# (same digests) is also copied to Docker Hub as
+# <username>/termalin-connector:<version> and :latest. Without them that step
+# is skipped, and it never fails the run.
 
 name: Connector image
 
@@ -38,6 +43,8 @@ env:
 jobs:
   image:
     runs-on: ubuntu-latest
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
     steps:
       - uses: actions/checkout@v4
 
@@ -103,3 +110,22 @@ jobs:
             -t "$IMAGE:$v" -t "$IMAGE:latest" \
             --push
           echo "pushed $IMAGE:$v and :latest"
+
+      # Docker Hub mirror: a registry-to-registry copy of the image above, so
+      # both registries serve the same digests. Runs on every pass, also when
+      # the build was skipped, so a version missing on Docker Hub catches up.
+      - name: Mirror to Docker Hub
+        if: env.DOCKERHUB_USERNAME != ''
+        continue-on-error: true
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          v="${{ steps.v.outputs.version }}"
+          hub="docker.io/$DOCKERHUB_USERNAME/termalin-connector"
+          echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+          if [ "${{ inputs.force }}" != "true" ] && docker manifest inspect "$hub:$v" >/dev/null 2>&1; then
+            echo "$hub:$v exists - nothing to do"; exit 0
+          fi
+          docker buildx imagetools create -t "$hub:$v" -t "$hub:latest" "$IMAGE:$v"
+          echo "copied $IMAGE:$v to $hub:$v and :latest"
