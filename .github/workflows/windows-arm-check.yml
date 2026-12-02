@@ -5,7 +5,7 @@
 # it takes the installer of one release, installs it on a GitHub-hosted
 # Windows 11 Arm runner, starts the app with its demo profile (sample servers,
 # nothing personal), waits, and keeps a screenshot and a short report as an
-# artifact. Runs on demand only.
+# artifact. Runs on demand, and on a pull request that changes this file.
 
 name: Windows on Arm check
 
@@ -15,6 +15,9 @@ on:
       version:
         description: "Version to check, without the v (default: the latest release)"
         required: false
+  pull_request:
+    paths:
+      - ".github/workflows/windows-arm-check.yml"
 
 permissions:
   contents: read
