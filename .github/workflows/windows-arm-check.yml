@@ -1,0 +1,125 @@
+# Check of the Windows build on Windows 11 on Arm.
+#
+# The Windows app is built for x64. On an Arm computer Windows runs it through
+# its built-in x64 emulation. This workflow proves that on a real Arm machine:
+# it takes the installer of one release, installs it on a GitHub-hosted
+# Windows 11 Arm runner, starts the app with its demo profile (sample servers,
+# nothing personal), waits, and keeps a screenshot and a short report as an
+# artifact. Runs on demand only.
+
+name: Windows on Arm check
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to check, without the v (default: the latest release)"
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Describe the machine
+        run: |
+          New-Item -ItemType Directory -Force report | Out-Null
+          $os = Get-CimInstance Win32_OperatingSystem
+          $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+          @(
+            "OS: $($os.Caption), build $($os.BuildNumber), $($os.OSArchitecture)"
+            "Processor: $($cpu.Name)"
+            "PROCESSOR_ARCHITECTURE: $env:PROCESSOR_ARCHITECTURE"
+          ) | Tee-Object -FilePath report\report.txt
+
+      - name: Download the installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ($env:VERSION) {
+            $tag = "v$env:VERSION"
+          } else {
+            $tag = gh release view -R $env:GITHUB_REPOSITORY --json tagName -q .tagName
+          }
+          gh release download $tag -R $env:GITHUB_REPOSITORY -p "Termalin-Setup-*.exe" -D installer
+          $file = Get-ChildItem installer\*.exe | Select-Object -First 1
+          if (-not $file) { throw "No Windows installer in release $tag" }
+          "INSTALLER=$($file.FullName)" >> $env:GITHUB_ENV
+          "Release: $tag, installer $($file.Name), $($file.Length) bytes" |
+            Tee-Object -FilePath report\report.txt -Append
+
+      - name: Install
+        run: |
+          $setup = Start-Process $env:INSTALLER -Wait -PassThru `
+            -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-'
+          if ($setup.ExitCode -ne 0) { throw "Installer exit code $($setup.ExitCode)" }
+          $exe = Join-Path $env:LOCALAPPDATA 'Termalin\termalin.exe'
+          if (-not (Test-Path $exe)) { throw "termalin.exe was not installed" }
+          "APP_EXE=$exe" >> $env:GITHUB_ENV
+
+          # Which processor the program file was built for (from its PE header).
+          $bytes = [System.IO.File]::ReadAllBytes($exe)
+          $pe = [System.BitConverter]::ToInt32($bytes, 0x3C)
+          $machine = [System.BitConverter]::ToUInt16($bytes, $pe + 4)
+          $built = switch ($machine) { 0x8664 { 'x64' } 0xAA64 { 'Arm64' } 0x14C { 'x86' } default { "0x{0:X}" -f $machine } }
+          @(
+            "Installed: $exe, version $((Get-Item $exe).VersionInfo.ProductVersion)"
+            "Program file built for: $built"
+          ) | Tee-Object -FilePath report\report.txt -Append
+
+      - name: Start the app and take a screenshot
+        env:
+          TERMALIN_DEMO: "1"
+          TERMALIN_NO_TOUR: "1"
+          TERMALIN_DATA_DIR: ${{ runner.temp }}\termalin-demo
+        run: |
+          New-Item -ItemType Directory -Force $env:TERMALIN_DATA_DIR | Out-Null
+          $app = Start-Process $env:APP_EXE -PassThru
+          Start-Sleep -Seconds 45
+          $app.Refresh()
+          if ($app.HasExited) { throw "The app exited with code $($app.ExitCode)" }
+
+          $lines = @(
+            "Running after 45 s: yes (process $($app.Id))"
+            "Window title: $($app.MainWindowTitle)"
+            "Responding: $($app.Responding)"
+            "Memory: $([math]::Round($app.WorkingSet64 / 1MB)) MB"
+          )
+
+          try {
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            $screen = [System.Windows.Forms.SystemInformation]::VirtualScreen
+            $bitmap = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+            $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+            $graphics.CopyFromScreen($screen.Left, $screen.Top, 0, 0, $bitmap.Size)
+            $bitmap.Save("$PWD\report\screenshot.png", [System.Drawing.Imaging.ImageFormat]::Png)
+            $lines += "Screenshot: $($screen.Width)x$($screen.Height)"
+          } catch {
+            $lines += "Screenshot failed: $($_.Exception.Message)"
+          }
+
+          $crashLog = Join-Path $env:USERPROFILE '.termalin\termalin_crash.log'
+          if (Test-Path $crashLog) {
+            $lines += "Crash log:"
+            $lines += Get-Content $crashLog -TotalCount 40
+          } else {
+            $lines += "Crash log: none"
+          }
+          $lines | Tee-Object -FilePath report\report.txt -Append
+
+          Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-arm-check
+          path: report/
+          if-no-files-found: warn
