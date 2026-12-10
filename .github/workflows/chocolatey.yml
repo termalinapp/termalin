@@ -138,7 +138,9 @@ jobs:
           retention-days: 14
 
       - name: Push to Chocolatey
-        if: github.event_name != 'pull_request' && steps.have.outputs.have != 'true' && inputs.push != false
+        # inputs.push is empty on schedule and release runs, and an empty value
+        # equals false in an expression, so only a manual run can turn it off.
+        if: github.event_name != 'pull_request' && steps.have.outputs.have != 'true' && (github.event_name != 'workflow_dispatch' || inputs.push)
         env:
           CHOCO_API_KEY: ${{ secrets.CHOCO_API_KEY }}
         run: |
